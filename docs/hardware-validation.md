@@ -59,7 +59,7 @@ cargo xtask buttons --probe 01380173524300183638414B
 ## 页面与快捷键
 
 - [ ] Games 列表能进入全部六款游戏，Back 均可返回。
-- [ ] Tools 能进入 Stopwatch、Countdown、Input Lab、System。
+- [ ] Tools 能进入 Stopwatch、Countdown、Input Lab、System、ADC Scope、I2C Scan。
 - [ ] Settings 五项均可访问，修改后 Toast 文案和值一致。
 - [ ] 非游戏页长按 Func 打开 Input Lab，双击 Func 打开 Clock。
 - [ ] Clock 可编辑 hour、minute、year、month、day；跨月、闰年和日期截断正确。
@@ -109,6 +109,41 @@ I²C 专用项：
 - [ ] PA9 使用外接 USB-UART 时收到 GAMEBOX FW2 UART-TX-DMA READY。
 - [ ] 每个按键事件串口格式为 BTN <ms> <key> <event> <held_ms>。
 - [ ] System 页 OLED ERR、UART ERR、OLED TX 和 Flash 错误计数符合注入结果。
+
+## ADC 波形
+
+可重复的软件/硬件链路回归（先烧录指定 ELF，测试时松开所有按键）：
+
+~~~sh
+cargo xtask instruments --probe 01380173524300183638414B
+cargo xtask instruments --probe 01380173524300183638414B --elf artifacts/firmware/gamebox-f103-i2c.elf --output-dir target/instrument-regression-i2c
+~~~
+
+此命令核对 ELF 与板内固件，自动验证导航、DMA 出帧、冻结/继续、退出停采、扫描及重扫，
+结束或断言失败后复位设备。`--dry-run` 仅生成脚本，不连接探针。日志、JSON 指标和
+固件 SHA-256 保存在输出目录。I²C 没有上拉或总线被拉低时，可通过“有界错误响应”验收，
+报告会明确标为 `bus_error`，这不表示 I²C 接线或寻址成功；完整寻址应为 112 个探测且零错误。
+
+- [ ] Tools → ADC Scope 显示 PA0、实时波形、12 位读数及实际采样率。
+- [ ] 信号源与板共地，PA0 接 GND 时接近 0，接 VDDA 时接近 4095；禁止超出 0～VDDA。
+- [ ] 标准信号源输入 0～3.3 V、1 kHz 方波/正弦波；128 点窗口应约容纳 2.69 个周期，
+  ADC1 12 MHz、239.5 周期采样，DMA1 CH1 的外设地址为 ADC1 DR，内存递增且两端半字。
+- [ ] Enter/Jump 一次物理按键只切换一次冻结状态；冻结帧稳定，继续后更新；Back 返回 Tools。
+- [ ] SWD 中 `ADC_COMPLETED_FRAMES` 仅实时采集时增长，冻结/退出停止；`ADC_ERRORS` 为 0。
+- [ ] 多次进出、连续冻结/继续、受控 DMA 超时后可以恢复，没有陈旧帧覆盖冻结画面。
+- [ ] 实时采样中按键、OLED、UART 正常，设置保存后仍能继续采样。
+- [ ] 记录波形肉眼结果和标准信号误差；浮空 PA0 的非零数据只能证明采集活动，不能证明精度。
+
+## I²C 寻址
+
+- [ ] PB8=SCL、PB9=SDA，上拉到 3.3 V，共地；SPI 屏版 100 kHz，I²C 屏版保留 400 kHz。
+- [ ] Tools → I2C Scan 自动扫描 0x08～0x77；显示七位十六进制地址、数量和进度。
+- [ ] 接已知地址器件能正确识别；I²C OLED 共用版本发现 0x3C，扫描中屏幕继续刷新。
+- [ ] 逻辑分析仪确认每次探测只有 START、写地址、ACK/NACK、STOP，无寄存器或数据负载。
+- [ ] 有可靠上拉且无器件时显示无设备；线路卡低时显示总线故障，不将故障报告为无设备。
+- [ ] 扫描中 Back 立即结束新请求，重进/Enter/Jump 能重新扫描，结果不混入上一轮。
+- [ ] 多设备结果可以用 Up/Down 浏览；全部 112 个地址容量由主机测试覆盖。
+- [ ] 故障解除后重新扫描成功；普通 NACK 不增加 `I2C_SCAN_ERRORS`，既有按键/OLED 错误不增加。
 
 ## Flash 与掉电
 

@@ -2,13 +2,7 @@
 
 use core::marker::PhantomData;
 
-use embassy_stm32::{
-    Peri, bind_interrupts, dma, i2c,
-    mode::Async,
-    pac::i2c::vals::{Duty, FS},
-    peripherals,
-    time::Hertz,
-};
+use embassy_stm32::{Peri, bind_interrupts, dma, i2c, mode::Async, peripherals, time::Hertz};
 use embassy_time::Duration;
 use oled_driver::{DisplayClock, I2cTransport};
 
@@ -65,32 +59,13 @@ impl<'d> Resources<'d> {
             Irqs,
             config,
         );
-        let transport = I2cTransport::new(i2c, ADDRESS).expect("OLED address is seven-bit");
+        let transport =
+            I2cTransport::new(i2c, ADDRESS).unwrap_or_else(|_| panic!("OLED address is seven-bit"));
         (transport, Reset(PhantomData))
     }
 }
 
 /// The owning Oled calls this only after the I²C/DMA future has been dropped.
 pub(super) fn recover_bus() {
-    cortex_m::interrupt::free(|_| {
-        let rcc = embassy_stm32::pac::RCC;
-        let i2c = embassy_stm32::pac::I2C1;
-        rcc.apb1enr().modify(|register| register.set_i2c1en(true));
-        rcc.apb1rstr().modify(|register| register.set_i2c1rst(true));
-        rcc.apb1rstr()
-            .modify(|register| register.set_i2c1rst(false));
-
-        // Repeat Embassy's F1 SWRST initialization workaround after lockup.
-        i2c.cr1().write(|register| register.set_swrst(true));
-        i2c.cr1().write(|register| register.set_swrst(false));
-        // PCLK1=36 MHz, 400 kHz fast mode, duty 2:1; keep in sync with config.
-        i2c.cr2().write(|register| register.set_freq(36));
-        i2c.ccr().write(|register| {
-            register.set_f_s(FS::FAST);
-            register.set_duty(Duty::DUTY2_1);
-            register.set_ccr(30);
-        });
-        i2c.trise().write(|register| register.set_trise(11));
-        i2c.cr1().write(|register| register.set_pe(true));
-    });
+    super::super::i2c_scan::recover_bus();
 }

@@ -4,6 +4,7 @@ use crate::{
     button::{Gesture, Key, KeyEvent, key_mask},
     calendar::{DateTime, days_in_month},
     games::{AirRaid, Dino, GamePhase, Pong, Tetris},
+    instruments::{AdcFrame, AdcScope, I2cProbeResult, I2cScan},
     menu::{Action, MenuModel, View, is_game, is_menu, menu_for},
     motion::MenuMotion,
     settings::Settings,
@@ -130,6 +131,8 @@ pub struct App {
     pong: Pong,
     piano_note: u8,
     stopwatch: Stopwatch,
+    adc_scope: AdcScope,
+    i2c_scan: I2cScan,
     countdown_running: bool,
     countdown_seconds: u32,
     countdown_deadline_ms: u32,
@@ -181,6 +184,8 @@ impl App {
             pong: Pong::new(seed ^ 0xb011_2026),
             piano_note: u8::MAX,
             stopwatch: Stopwatch::default(),
+            adc_scope: AdcScope::default(),
+            i2c_scan: I2cScan::default(),
             countdown_running: false,
             countdown_seconds: 300,
             countdown_deadline_ms: 0,
@@ -385,6 +390,55 @@ impl App {
         self.countdown_running
     }
 
+    /// Whether the visible scope currently requests new ADC acquisitions.
+    #[must_use]
+    pub fn adc_active(&self) -> bool {
+        self.mode == AppMode::Active && self.view == View::AdcScope && !self.adc_scope.held()
+    }
+
+    /// Scope presentation state and the latest complete waveform.
+    #[must_use]
+    pub const fn adc_scope(&self) -> &AdcScope {
+        &self.adc_scope
+    }
+
+    /// Accept a complete acquisition while live; return whether to redraw.
+    pub fn set_adc_frame(&mut self, frame: AdcFrame) -> bool {
+        if !self.adc_active() {
+            return false;
+        }
+        self.adc_scope.accept(frame);
+        true
+    }
+
+    /// Report an ADC acquisition failure while live; return whether to redraw.
+    pub fn set_adc_error(&mut self) -> bool {
+        self.adc_active() && self.adc_scope.set_error()
+    }
+
+    /// I2C address discoveries and progress for the current scan.
+    #[must_use]
+    pub const fn i2c_scan(&self) -> &I2cScan {
+        &self.i2c_scan
+    }
+
+    /// Dispatch at most one probe while the scanner is visible.
+    ///
+    /// The adapter must return exactly one result for each dispatched request,
+    /// including after navigation or restart, before requesting another address.
+    pub fn take_i2c_probe_request(&mut self) -> Option<u8> {
+        if self.mode == AppMode::Active && self.view == View::I2cScan {
+            self.i2c_scan.take_request()
+        } else {
+            None
+        }
+    }
+
+    /// Complete a dispatched probe; stale or cancelled replies do not redraw.
+    pub fn record_i2c_probe(&mut self, address: u8, result: I2cProbeResult) -> bool {
+        self.i2c_scan.record(address, result) && self.view == View::I2cScan
+    }
+
     /// Rounded-up countdown seconds remaining at a timestamp.
     #[must_use]
     pub const fn countdown_remaining(&self, now_ms: u32) -> u32 {
@@ -471,6 +525,7 @@ impl App {
                 View::Stopwatch => self.handle_stopwatch(event),
                 View::Countdown => self.handle_countdown(event),
                 View::Clock => self.handle_clock(event),
+                View::AdcScope | View::I2cScan => self.handle_instrument(event),
                 _ => AppEffect::None,
             }
         }
@@ -844,6 +899,24 @@ impl App {
         }
     }
 
+    fn handle_instrument(&mut self, event: KeyEvent) -> AppEffect {
+        if event.gesture == Gesture::Pressed && matches!(event.key, Key::Enter | Key::Jump) {
+            if self.view == View::AdcScope {
+                self.adc_scope.toggle_hold();
+            } else {
+                self.i2c_scan.restart();
+            }
+            self.request_feedback();
+        } else if self.view == View::I2cScan
+            && matches!(event.gesture, Gesture::Pressed | Gesture::Repeat)
+            && matches!(event.key, Key::Up | Key::Down)
+            && self.i2c_scan.scroll(event.key == Key::Down)
+        {
+            self.request_feedback();
+        }
+        AppEffect::None
+    }
+
     fn handle_stopwatch(&mut self, event: KeyEvent) -> AppEffect {
         if event.gesture == Gesture::Pressed && matches!(event.key, Key::Enter | Key::Jump) {
             self.stopwatch.toggle(event.at_ms);
@@ -977,6 +1050,7 @@ impl App {
             self.history_len += 1;
         }
         self.previous_view = self.view;
+        self.i2c_scan.cancel();
         self.view = target;
         self.page_forward = true;
         self.motion.page_x.snap_to(128);
@@ -991,6 +1065,8 @@ impl App {
             View::Tetris => self.tetris.reset(seed ^ 0x7e71_5123),
             View::Pong => self.pong.reset(seed ^ 0xb011_2026),
             View::Piano => self.piano_note = u8::MAX,
+            View::AdcScope => self.adc_scope.restart(),
+            View::I2cScan => self.i2c_scan.restart(),
             _ => {}
         }
     }
@@ -1006,7 +1082,13 @@ impl App {
             self.history[usize::from(self.history_len)]
         };
         self.previous_view = self.view;
+        self.i2c_scan.cancel();
         self.view = target;
+        match target {
+            View::AdcScope => self.adc_scope.restart(),
+            View::I2cScan => self.i2c_scan.restart(),
+            _ => {}
+        }
         self.page_forward = false;
         self.motion.page_x.snap_to(-128);
         self.motion.page_x.set_target(0);
@@ -1343,5 +1425,120 @@ mod tests {
             }
         );
         assert_eq!(app.take_pending_effect(), AppEffect::None);
+    }
+
+    fn open_tool(app: &mut App, target: View) {
+        app.handle_event(event(Key::Right, Gesture::Pressed, 800));
+        app.handle_event(event(Key::Enter, Gesture::Pressed, 810));
+        assert_eq!(app.view(), View::Tools);
+        for _ in 0..menu_for(View::Tools).unwrap().entries.len() {
+            if app.menu().selected_entry(View::Tools).unwrap().target == target {
+                app.handle_event(event(Key::Enter, Gesture::Pressed, 820));
+                assert_eq!(app.view(), target);
+                return;
+            }
+            app.handle_event(event(Key::Down, Gesture::Pressed, 815));
+        }
+        panic!("instrument missing from Tools menu");
+    }
+
+    #[test]
+    fn adc_tool_opens_live_and_confirmation_tail_does_not_freeze_it() {
+        let mut app = active_app();
+        open_tool(&mut app, View::AdcScope);
+        for gesture in [
+            Gesture::Released,
+            Gesture::Click,
+            Gesture::DoubleClick,
+            Gesture::LongPress,
+            Gesture::Repeat,
+        ] {
+            app.handle_event(event(Key::Enter, gesture, 900));
+            assert!(app.adc_active());
+        }
+        let mut frame = AdcFrame {
+            samples: [1_234; crate::instruments::ADC_SAMPLE_COUNT],
+            sample_rate_hz: crate::instruments::ADC_SAMPLE_RATE_HZ,
+        };
+        assert!(app.set_adc_frame(frame));
+        app.handle_event(event(Key::Jump, Gesture::Pressed, 1_000));
+        assert!(app.adc_scope().held());
+        assert!(!app.adc_active());
+        frame.samples.fill(3_000);
+        assert!(!app.set_adc_frame(frame));
+        assert!(!app.set_adc_error());
+        assert_eq!(app.adc_scope().range(), (1_234, 1_234));
+        for gesture in [
+            Gesture::Released,
+            Gesture::Click,
+            Gesture::DoubleClick,
+            Gesture::Repeat,
+        ] {
+            app.handle_event(event(Key::Jump, gesture, 1_050));
+            assert!(app.adc_scope().held());
+        }
+        app.handle_event(event(Key::Enter, Gesture::Pressed, 1_200));
+        assert!(app.adc_active());
+        assert!(app.set_adc_error());
+        assert!(app.set_adc_frame(frame));
+        assert!(!app.adc_scope().failed());
+        app.handle_event(event(Key::Back, Gesture::Pressed, 1_300));
+        assert_eq!(app.view(), View::Tools);
+        assert_eq!(app.menu().selection(View::Tools), 4);
+        assert!(!app.adc_active());
+        assert!(!app.set_adc_frame(frame));
+        app.handle_event(event(Key::Enter, Gesture::Pressed, 1_400));
+        assert!(app.adc_active());
+        assert!(app.adc_scope().frame().is_none());
+    }
+
+    #[test]
+    fn i2c_tool_handles_restart_exit_and_reentry_with_in_flight_results() {
+        let mut app = active_app();
+        assert_eq!(app.take_i2c_probe_request(), None);
+        open_tool(&mut app, View::I2cScan);
+        assert_eq!(app.take_i2c_probe_request(), Some(0x08));
+        app.handle_event(event(Key::Enter, Gesture::Released, 850));
+        app.handle_event(event(Key::Enter, Gesture::Click, 1_130));
+        assert!(app.record_i2c_probe(0x08, I2cProbeResult::Ack));
+        assert_eq!(app.i2c_scan().count(), 1);
+        assert_eq!(app.take_i2c_probe_request(), Some(0x09));
+
+        app.handle_event(event(Key::Jump, Gesture::Pressed, 1_200));
+        assert_eq!(app.i2c_scan().count(), 0);
+        assert_eq!(app.take_i2c_probe_request(), None);
+        assert!(!app.record_i2c_probe(0x09, I2cProbeResult::BusError));
+        assert!(!app.i2c_scan().failed());
+        assert_eq!(app.take_i2c_probe_request(), Some(0x08));
+        app.handle_event(event(Key::Jump, Gesture::Click, 1_250));
+        assert!(app.record_i2c_probe(0x08, I2cProbeResult::Ack));
+
+        assert_eq!(app.take_i2c_probe_request(), Some(0x09));
+        app.handle_event(event(Key::Back, Gesture::Pressed, 1_400));
+        assert_eq!(app.take_i2c_probe_request(), None);
+        assert_eq!(app.menu().selection(View::Tools), 5);
+        app.handle_event(event(Key::Enter, Gesture::Pressed, 1_500));
+        assert_eq!(app.view(), View::I2cScan);
+        assert_eq!(app.take_i2c_probe_request(), None);
+        assert!(!app.record_i2c_probe(0x09, I2cProbeResult::Ack));
+        assert_eq!(app.i2c_scan().count(), 0);
+        assert_eq!(app.take_i2c_probe_request(), Some(0x08));
+        assert!(app.record_i2c_probe(0x08, I2cProbeResult::BusError));
+        app.handle_event(event(Key::Enter, Gesture::Pressed, 1_600));
+        assert!(!app.i2c_scan().failed());
+        assert_eq!(app.take_i2c_probe_request(), Some(0x08));
+    }
+
+    #[test]
+    fn shortcuts_cancel_scans_and_return_to_fresh_instruments() {
+        let mut app = active_app();
+        app.open_view(View::I2cScan, 800, true);
+        assert_eq!(app.take_i2c_probe_request(), Some(0x08));
+        app.handle_event(event(Key::Function, Gesture::LongPress, 900));
+        assert_eq!(app.view(), View::InputLab);
+        assert!(!app.record_i2c_probe(0x08, I2cProbeResult::Ack));
+        app.handle_event(event(Key::Back, Gesture::Pressed, 1_000));
+        assert_eq!(app.view(), View::I2cScan);
+        assert_eq!(app.take_i2c_probe_request(), Some(0x08));
     }
 }

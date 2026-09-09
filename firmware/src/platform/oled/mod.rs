@@ -47,14 +47,17 @@ impl<'d> Oled<'d> {
     /// Consume only the selected display's pins and DMA channels.
     pub fn new(resources: Resources<'d>, memory: &'d mut [u8; DISPLAY_BYTES]) -> Self {
         let (transport, reset) = resources.into_parts();
-        let front = FullBuffer::new(memory).expect("front framebuffer geometry is 128x64");
+        // Fixed-board failures retain a useful panic without linking generic
+        // Debug formatters for configuration enums into the 62 KiB image.
+        let front = FullBuffer::new(memory)
+            .unwrap_or_else(|_| panic!("front framebuffer geometry is 128x64"));
         let controller = Ssd1306::new(Ssd1306Config {
             display_clock: backend::DISPLAY_CLOCK,
             ..Ssd1306Config::default()
         })
-        .expect("the fixed SSD1306 configuration is valid");
+        .unwrap_or_else(|_| panic!("the fixed SSD1306 configuration is valid"));
         let display = BufferedDisplay::new(controller, transport, front)
-            .expect("SSD1306 geometry matches the framebuffer");
+            .unwrap_or_else(|_| panic!("SSD1306 geometry matches the framebuffer"));
         Self { display, reset }
     }
 
@@ -68,6 +71,13 @@ impl<'d> Oled<'d> {
     /// Taking &mut self prevents recovery from racing a borrowed DMA future.
     pub fn recover_bus(&mut self) {
         backend::recover_bus();
+    }
+
+    /// Probe the shared I²C1 bus between display transactions. This exclusive
+    /// borrow prevents scanning from overlapping an OLED DMA operation.
+    #[cfg(feature = "oled-i2c")]
+    pub async fn probe_i2c(&mut self, address: u8) -> gamebox_core::instruments::I2cProbeResult {
+        super::i2c_scan::probe_address(address).await
     }
 
     /// Reconnect and resend the complete current scene, without clearing it.
@@ -90,7 +100,7 @@ impl<'d> Oled<'d> {
         self.display
             .buffer_mut()
             .blit_native(0, 0, DISPLAY_WIDTH, DISPLAY_PAGES, scene)
-            .expect("full-scene blit dimensions are compile-time constants");
+            .unwrap_or_else(|_| panic!("full-scene blit dimensions are compile-time constants"));
     }
 
     /// Whether a staged scene still needs to reach the panel.

@@ -11,6 +11,7 @@ pub mod app;
 pub mod button;
 pub mod calendar;
 pub mod games;
+pub mod instruments;
 pub mod menu;
 pub mod motion;
 pub mod settings;

@@ -8,7 +8,7 @@ refactor/modernize-cpp 分支为功能基准，但按 Rust 的所有权、纯状
 
 - 四卡片主页：Games、Tools、Clock、Settings；
 - 六款游戏：Dino、Snake、Air Raid、Tetris、Pong 2P、Piano；
-- 四项工具：Stopwatch、Countdown、Input Lab、System；
+- 六项工具：Stopwatch、Countdown、Input Lab、System、ADC Scope、I2C Scan；
 - RTC 时钟/日期显示与校时；
 - Sound、Motion、Brightness、Home Header 和 About；
 - 主页顶栏可在 Time、Date、Pet、Title 间切换；
@@ -28,6 +28,28 @@ refactor/modernize-cpp 分支为功能基准，但按 Rust 的所有权、纯状
 - Stopwatch：Enter/Jump 启停，Func 清零；
 - Countdown：Up/Down 调分钟，Left/Right 调秒，Enter/Jump 启停，
   Func 恢复 05:00。
+- ADC Scope：进入后实时采样，Enter/Jump 冻结或继续波形，Back 返回；
+- I2C Scan：进入后自动扫描，Enter/Jump 重新扫描，Up/Down 浏览结果，Back 返回。
+
+### ADC 波形与 I²C 寻址
+
+在主页选择 **Tools → ADC Scope** 或 **Tools → I2C Scan**。
+
+ADC 输入选用 **PA0 / ADC1_IN0**，它在两种 OLED 接线下均空闲。信号源与设备共地，
+输入限制在 **0～VDDA（本板标称 3.3 V）**；不可直接接 5 V、负电压或市电信号。
+屏幕显示 12 位原始读数及波形，纵轴固定为 0～4095，未把未校准的 VDDA 当成精密电压基准。
+ADC 时钟 12 MHz、采样时间 239.5 周期，加上 12.5 周期转换时间，连续采样率约
+**47,619 samples/s**；DMA1 CH1 每次接收 128 点，覆盖约 **2.69 ms**。
+约每 50 ms 采集一帧，帧间存在空隙，不属于连续记录仪；无硬件触发同步的周期信号可能
+左右移动，高频信号可能混叠。冻结与退出会停止采集，后台游戏和按键不承担逐点搬运工作。
+
+I²C 接线为 **PB8=SCL、PB9=SDA**，总线需要上拉到 **3.3 V**（例如各 4.7 kΩ，
+模块已带上拉时按总线负载调整）。SPI 屏幕版本的扫描总线为 100 kHz；I²C 屏幕版本
+复用 OLED 所在的 400 kHz 总线，与屏幕传输串行执行，正常应能发现 `0x3C`。
+扫描范围为七位地址 **0x08～0x77**，跳过保留地址；显示的地址不包含读写位，不需要左移。
+探测只发送 START、写地址和 STOP，不发送寄存器号或数据。扫描是手动工具；个别器件
+不支持这种地址探测方式，未应答不等同于硬件损坏。总线被拉低或协议超时时显示故障，
+修复接线后按 Enter/Jump 重试。
 
 游戏：
 
@@ -56,6 +78,8 @@ refactor/modernize-cpp 分支为功能基准，但按 Rust 的所有权、纯状
 | OLED SPI SCLK / SDIN | PA5 / PA7 | `oled-spi`：SPI1 Mode 0，9 MHz，TX DMA1 CH3 |
 | OLED SPI CS# / D/C# / RES# | PA4 / PA6 / PA8 | `oled-spi`：GPIO 推挽，低有效 CS 与硬件复位 |
 | OLED I²C SCL / SDA | PB8 / PB9 | `oled-i2c`：I²C1 重映射，400 kHz，地址 `0x3c`，TX/RX DMA1 CH6/7 |
+| I²C 寻址 SCL / SDA | PB8 / PB9 | SPI 屏版：I²C1 重映射 100 kHz；I²C 屏版与 OLED 共用总线及所有者 |
+| ADC 波形输入 | PA0 / ADC1_IN0 | 12 位，12 MHz ADC，239.5 周期采样，DMA1 CH1，128 点/帧 |
 | Up / Down / Left / Right | PB7 / PB5 / PB6 / PB4 | 内部上拉，低电平按下 |
 | Jump / Func / Enter / Back | PB12 / PB13 / PB14 / PB15 | 内部上拉，低电平按下 |
 | USART1 TX | PA9 | 115200 8N1，DMA1 CH4 |
@@ -68,7 +92,7 @@ refactor/modernize-cpp 分支为功能基准，但按 Rust 的所有权、纯状
 同一 SSD1306 支持两种模块，编译时二选一，不自动探测，也不同时驱动两块屏幕：
 
 - SPI 版：模块的 `SCL/D0/CLK` 接 PA5，`SDA/D1/DIN` 接 PA7；另接 CS#、D/C#、RES#。
-  不需要 MISO 或 I²C 上拉，PB8/PB9 不被显示驱动占用。
+  SPI 显示本身不需要 MISO 或 I²C 上拉；PB8/PB9 用于独立的 I²C 扫描总线。
 - I²C 版：SCL 接 PB8、SDA 接 PB9，需外部上拉（模块可能已自带）；采用原板的 `0x3c`
   地址。四针模块没有 MCU 控制的 RES#，不占用 PA4～PA8，也不会为了复位而操作 PA8。
 
@@ -76,7 +100,7 @@ refactor/modernize-cpp 分支为功能基准，但按 Rust 的所有权、纯状
 因此本固件不显示虚构的电池电压。
 
 与 C++ 实现相比，DMA 的具体分配不是兼容性接口：仅选中的 OLED 后端占用对应 DMA，
-USART TX 继续独占 DMA1 CH4；ADC 启动采样及蜂鸣器由异步驱动完成。用户可见功能、
+USART TX 继续独占 DMA1 CH4；ADC 启动熵采样后将 ADC1 移交波形 DMA 任务。用户可见功能、
 按键映射和页面信息架构保持一致。
 
 ## 架构
@@ -93,6 +117,9 @@ App effects ─┬─> Flash 双页日志任务
 - gamebox-core：无堆、无 Embassy 依赖的应用、游戏、日历、输入和渲染状态机；
 - firmware：F103 时钟/引脚、RTC、Flash、异步任务和 composition root；
 - firmware/src/platform/oled：统一显示接口，以及编译期选择的 SPI / I²C 板级后端；
+- firmware/src/platform/adc：按需运行的采样任务、最新帧信号及诊断计数；
+- firmware/src/platform/i2c_scan：有界地址探测，独立或借用 OLED 总线所有者；
+- crates/f103-adc-dma：针对 F103 的安全 ADC/DMA 接口，隔离 HAL 所需的底层 unsafe；
 - crates/oled-driver：保留并纳入工作区的 SSD1306 缓冲驱动；
 - tools/xtask：跨平台构建、产物导出、检查及可选的硬件回归入口；
 - tools/font-subset：旧中文字模提取工具，保留供后续本地化使用。
@@ -222,13 +249,14 @@ cargo check --locked -p font-subset --target host-tuple
 
 | 资源 | SPI | I²C | 边界 |
 | --- | ---: | ---: | ---: |
-| 程序 Flash | 56,568 B | 58,056 B | 63,488 B 链接区 |
-| 程序 Flash 余量 | 6,920 B | 5,432 B | 设置页不计入可用区 |
-| 静态 SRAM | 6,108 B | 6,296 B | 20,480 B 总量 |
-| SRAM 余量（含栈空间） | 14,372 B | 14,184 B | 非运行期栈峰值测量 |
+| 程序 Flash | 60,608 B | 61,792 B | 63,488 B 链接区 |
+| 程序 Flash 余量 | 2,880 B | 1,696 B | 设置页不计入可用区 |
+| 静态 SRAM | 7,144 B | 7,288 B | 20,480 B 总量 |
+| SRAM 余量（含栈空间） | 13,336 B | 13,192 B | 非运行期栈峰值测量 |
 
-设置独占最后 2,048 B Flash。新版 SPI 已完成烧录、按键、连续复位及故障恢复检查，
-I²C 尚未做本次实机回归。实际构建占用以对应 JSON 清单为准。
+设置独占最后 2,048 B Flash。两版已完成 ADC/I²C 应用的烧录与实机回归，设备最终运行
+SPI 版；具体证据和未测项目见 [测量应用验证记录](docs/instrument-validation.md)。
+实际构建占用以对应 JSON 清单为准。
 
 普通 build 和 release 均使用 `opt-level=z`、fat LTO、单 codegen unit，并关闭全局整数
 溢出检查及 debug assertions，以满足 Cortex-M3 体积预算；普通 build 保留完整调试符号。
@@ -286,4 +314,7 @@ BTN <ms> <key> <event> <held_ms>
 ~~~
 
 按键自动回归入口为 `cargo xtask buttons --probe 01380173524300183638414B`，仅此命令
-需要另外安装 OpenOCD。测试方式、适用条件及人工项目见 [实机验收清单](docs/hardware-validation.md)。
+及新增的 `cargo xtask instruments --probe 01380173524300183638414B` 需要另外安装 OpenOCD。
+后者验证 ADC 出帧、冻结/恢复、退出停采，以及 I²C 扫描/重扫和菜单导航；两者均先核对
+板内固件与 ELF，并在结束时复位。测试方式、适用条件及人工项目见
+[实机验收清单](docs/hardware-validation.md)。

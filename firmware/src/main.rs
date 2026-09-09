@@ -20,15 +20,17 @@ use embassy_stm32::{
 use embassy_time::{Instant, Ticker, Timer};
 use gamebox_core::{
     App, AppEffect, Gesture, RenderSchedule, SystemStats,
+    instruments::I2cProbeResult,
     ui::{FRAME_BYTES, UiRenderer},
 };
 use gamebox_f103_firmware::{
     board,
-    platform::{oled, rtc::RtcClock, storage::SettingsJournal},
+    platform::{adc as adc_scope, oled, rtc::RtcClock, storage::SettingsJournal},
     services::{
-        BuzzerCue, DROPPED_KEY_EVENTS, DROPPED_UART_EVENTS, HELD_KEYS, KEY_EVENTS,
-        KEY_EVENTS_PROCESSED, MAX_KEY_PRESS_AGE_MS, MAX_RENDER_TIME_US, OLED_ERRORS,
-        OLED_TRANSFERS, RENDERED_FRAMES, SAVE_REQUEST, STORAGE_ERRORS, UART_ERRORS, try_play,
+        BuzzerCue, CURRENT_VIEW, DROPPED_KEY_EVENTS, DROPPED_UART_EVENTS, HELD_KEYS, I2C_ACKS,
+        I2C_PROBES, I2C_SCAN_ERRORS, KEY_EVENTS, KEY_EVENTS_PROCESSED, MAX_KEY_PRESS_AGE_MS,
+        MAX_RENDER_TIME_US, OLED_ERRORS, OLED_TRANSFERS, RENDERED_FRAMES, SAVE_REQUEST,
+        STORAGE_ERRORS, UART_ERRORS, try_play,
     },
     tasks::{button_task, buzzer_task, storage_task, uart_task},
 };
@@ -60,8 +62,8 @@ async fn main(spawner: Spawner) {
 
     // PA1 is an otherwise unused analog input on this PCB. It contributes a
     // little startup entropy for games; it is not presented as battery data.
+    let mut adc = Adc::new(p.ADC1);
     let entropy = {
-        let mut adc = Adc::new(p.ADC1);
         let mut entropy_pin = p.PA1;
         let mut mixed = 0xa5c3_19e7_u32;
         for index in 0..16_u32 {
@@ -93,6 +95,18 @@ async fn main(spawner: Spawner) {
         rx_dma: p.DMA1_CH7,
     };
     let mut display = oled::Oled::new(oled_resources, FRONT_MEMORY.init([0; FRAME_BYTES]));
+    // The UI owner serializes one address probe with display transfers. In an
+    // I²C-display build the panel already owns this bus; SPI has its own owner.
+    #[cfg(not(feature = "oled-i2c"))]
+    let mut i2c_scanner = gamebox_f103_firmware::platform::i2c_scan::Scanner::new(
+        gamebox_f103_firmware::platform::i2c_scan::Resources {
+            i2c: p.I2C1,
+            scl: p.PB8,
+            sda: p.PB9,
+            tx_dma: p.DMA1_CH6,
+            rx_dma: p.DMA1_CH7,
+        },
+    );
     let scene = SCENE_MEMORY.init([0; FRAME_BYTES]);
     defmt::info!(
         "OLED interface: {}, {} Hz",
@@ -159,12 +173,16 @@ async fn main(spawner: Spawner) {
     let mut uart_config = usart::Config::default();
     uart_config.baudrate = 115_200;
     let uart_tx = usart::UartTx::new(p.USART1, p.PA9, p.DMA1_CH4, Irqs, uart_config)
-        .expect("USART1 TX at 115200 baud is supported by the 72 MHz clock tree");
+        .unwrap_or_else(|_| {
+            panic!("USART1 TX at 115200 baud is supported by the 72 MHz clock tree")
+        });
 
     spawner.spawn(button_task(buttons).expect("button task has one static slot"));
     spawner.spawn(buzzer_task(buzzer).expect("buzzer task has one static slot"));
     spawner.spawn(uart_task(uart_tx).expect("UART task has one static slot"));
     spawner.spawn(storage_task(flash, journal).expect("storage task has one static slot"));
+    spawner
+        .spawn(adc_scope::adc_task(adc, p.PA0, p.DMA1_CH1).expect("ADC task has one static slot"));
 
     let renderer = UiRenderer;
     let now_ms = Instant::now().as_millis() as u32;
@@ -179,6 +197,8 @@ async fn main(spawner: Spawner) {
     let mut retry_backoff_ms = 50_u32;
     let mut reported_input_drops = 0_u32;
     let mut reported_uart_drops = 0_u32;
+    let mut adc_enabled = false;
+    let mut next_i2c_probe_ms = now_ms;
 
     loop {
         match select(KEY_EVENTS.receive(), frame_tick.next()).await {
@@ -247,6 +267,40 @@ async fn main(spawner: Spawner) {
         }
 
         let now_ms = Instant::now().as_millis() as u32;
+        let wanted_adc = app.adc_active();
+        CURRENT_VIEW.store(app.view() as u8, Ordering::Relaxed);
+        if wanted_adc != adc_enabled {
+            // Remove a completed snapshot before a new session can accept it.
+            adc_scope::ADC_FRAMES.reset();
+            adc_scope::ADC_ENABLED.signal(wanted_adc);
+            adc_enabled = wanted_adc;
+        }
+        if let Some(frame) = adc_scope::ADC_FRAMES.try_take() {
+            render_needed |= match frame {
+                Ok(frame) => app.set_adc_frame(frame),
+                Err(()) => app.set_adc_error(),
+            };
+        }
+        if deadline_reached(now_ms, next_i2c_probe_ms) {
+            if let Some(address) = app.take_i2c_probe_request() {
+                #[cfg(feature = "oled-i2c")]
+                let result = display.probe_i2c(address).await;
+                #[cfg(not(feature = "oled-i2c"))]
+                let result = i2c_scanner.probe(address).await;
+                I2C_PROBES.fetch_add(1, Ordering::Relaxed);
+                match result {
+                    I2cProbeResult::Ack => {
+                        I2C_ACKS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    I2cProbeResult::Nack => {}
+                    I2cProbeResult::BusError => {
+                        I2C_SCAN_ERRORS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                render_needed |= app.record_i2c_probe(address, result);
+            }
+            next_i2c_probe_ms = (Instant::now().as_millis() as u32).wrapping_add(5);
+        }
         let wanted_contrast = app.persistent_data().settings.brightness.contrast();
         if panel_online && applied_contrast != Some(wanted_contrast) {
             match display.set_contrast(wanted_contrast).await {

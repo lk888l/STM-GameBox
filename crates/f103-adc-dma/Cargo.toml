@@ -1,0 +1,16 @@
+[package]
+name = "f103-adc-dma"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Owned, cancellation-safe ADC1 DMA bursts for STM32F103"
+
+[lib]
+bench = false
+test = false
+
+[dependencies]
+embassy-stm32.workspace = true
+embassy-time.workspace = true

@@ -62,6 +62,15 @@ pub static OLED_ERRORS: AtomicU32 = AtomicU32::new(0);
 pub static OLED_TRANSFERS: AtomicU32 = AtomicU32::new(0);
 /// Failed settings journal commits.
 pub static STORAGE_ERRORS: AtomicU32 = AtomicU32::new(0);
+/// Current stable View discriminant, exposed for SWD navigation validation.
+#[used]
+pub static CURRENT_VIEW: AtomicU8 = AtomicU8::new(0);
+/// Completed seven-bit address-only probes, including ordinary NACKs.
+pub static I2C_PROBES: AtomicU32 = AtomicU32::new(0);
+/// Address ACKs accumulated across scans.
+pub static I2C_ACKS: AtomicU32 = AtomicU32::new(0);
+/// Address probes aborted by an electrical/protocol error or deadline.
+pub static I2C_SCAN_ERRORS: AtomicU32 = AtomicU32::new(0);
 
 /// Publish one event to UI and diagnostics without blocking the 5 ms sampler.
 /// Full queues discard their oldest entry so the latest physical state wins.

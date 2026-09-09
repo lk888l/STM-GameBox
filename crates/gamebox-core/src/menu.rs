@@ -37,11 +37,15 @@ pub enum View {
     System = 14,
     /// Product information page.
     About = 15,
+    /// Single-channel ADC waveform viewer.
+    AdcScope = 16,
+    /// Seven-bit I2C address scanner.
+    I2cScan = 17,
 }
 
 impl View {
     /// Number of concrete views.
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 18;
 
     /// Stable array index.
     #[must_use]
@@ -206,7 +210,7 @@ const GAME_ENTRIES: [MenuEntry; 6] = [
     },
 ];
 
-const TOOL_ENTRIES: [MenuEntry; 4] = [
+const TOOL_ENTRIES: [MenuEntry; 6] = [
     MenuEntry {
         label: "STOPWATCH",
         subtitle: "Monotonic timer",
@@ -234,6 +238,20 @@ const TOOL_ENTRIES: [MenuEntry; 4] = [
         icon: Icon::Chip,
         action: Action::Open,
         target: View::System,
+    },
+    MenuEntry {
+        label: "ADC SCOPE",
+        subtitle: "PA0 DMA waveform",
+        icon: Icon::Motion,
+        action: Action::Open,
+        target: View::AdcScope,
+    },
+    MenuEntry {
+        label: "I2C SCAN",
+        subtitle: "PB8/9 addresses",
+        icon: Icon::Chip,
+        action: Action::Open,
+        target: View::I2cScan,
     },
 ];
 
@@ -385,5 +403,26 @@ mod tests {
         menu.move_selection(View::Games, 1);
         assert_eq!(menu.selection(View::Home), 3);
         assert_eq!(menu.selection(View::Games), 1);
+    }
+
+    #[test]
+    fn instrument_views_append_stable_ids_and_preserve_existing_tools() {
+        assert_eq!(View::About.index(), 15);
+        assert_eq!(View::AdcScope.index(), 16);
+        assert_eq!(View::I2cScan.index(), 17);
+        assert_eq!(View::COUNT, 18);
+        let targets = menu_for(View::Tools)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| entry.target);
+        assert!(targets.eq([
+            View::Stopwatch,
+            View::Countdown,
+            View::InputLab,
+            View::System,
+            View::AdcScope,
+            View::I2cScan
+        ]));
     }
 }

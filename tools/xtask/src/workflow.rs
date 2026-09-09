@@ -156,6 +156,8 @@ pub fn check(root: &Path) -> Result<()> {
                     "--release",
                     "-p",
                     FIRMWARE_PACKAGE,
+                    "-p",
+                    "f103-adc-dma",
                     "--target",
                     TARGET,
                     "--no-default-features",

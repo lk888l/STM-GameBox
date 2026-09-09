@@ -33,6 +33,7 @@ embassy-stm32.workspace = true
 embassy-sync.workspace = true
 embassy-time.workspace = true
 gamebox-core.workspace = true
+f103-adc-dma.workspace = true
 oled-driver = { workspace = true, features = ["async"] }
 panic-probe.workspace = true
 static_cell.workspace = true

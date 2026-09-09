@@ -8,6 +8,7 @@ gamebox-core 是硬件无关的 no_std 业务核心。它不依赖 Embassy、STM
 - 八键去抖与 Pressed、Released、Click、DoubleClick、LongPress、Repeat 语义；
 - 菜单、历史导航、动画、Toast、设置和硬件 effect；
 - 六款游戏、秒表、倒计时、RTC 编辑流程；
+- ADC 固定容量波形快照、冻结状态、I²C 扫描进度及七位地址集合；
 - 2000–2099 Gregorian 日历转换；
 - 128×64 原生 1-bit UI 渲染；
 - 设置记录编解码、schema 迁移和 CRC。
@@ -48,9 +49,41 @@ GPIOB snapshot ─> ButtonBank
 - uart_task：唯一拥有 USART1 TX 和 DMA1 Channel 4；
 - buzzer_task：唯一拥有 PA12，音符间主动 await，不忙等；
 - storage_task：唯一拥有 Flash，750 ms 合并设置写请求；
+- adc_task：启动熵采样后唯一拥有 ADC1、PA0 和 DMA1 CH1，仅波形页实时模式采集；
 - main：5 ms UI/Game tick（调度目标 200 FPS），拥有 RTC 和选中的 OLED 后端。
 
 所有 Channel、Signal、任务槽、画布和游戏容器都有编译期容量。运行期没有 allocator。
+
+## 测量应用
+
+`gamebox-core::instruments` 保存硬件无关状态；菜单的既有 View 编号保持稳定，新页面
+追加为 ADC Scope 和 I2C Scan。渲染器只读快照，不能启动 DMA 或读写总线。
+进入、退出、冻结、重扫及浏览仍由 App 和原有手势防重复机制处理。
+
+ADC 使用独立任务及两个有界 Signal：UI 发布最新启停意图，任务发布最新完整帧或错误，
+不累计过期波形。UI 消费帧时再次检查当前页面/冻结状态；切换启停时清除待处理帧。
+每帧只在 DMA 完成后发布；捕获被取消时停止 ADC 请求并撤销 DMA，再允许缓冲复用。
+128 点以 12 MHz / (239.5 + 12.5) 周期的硬件连续转换采集，不用执行器定时逐点采样。
+50 ms 的采集节拍与每帧约 2.69 ms 的采样窗口分别描述，不宣称跨帧连续。
+
+固定版本 Embassy 0.6 的 F1 ADC API 不提供 DMA 捕获。`f103-adc-dma` 是窄范围 MCU
+驱动边界，负责独占资源、固定缓冲生命周期、DMA 寄存器地址和停止顺序。调用 HAL 的
+unsafe DMA 构造处说明安全前提；core 和 firmware 继续禁止 unsafe。这样无需在 UI 中
+暴露裸地址，也无需复制整个 HAL。该 crate 随两种固件执行目标编译和 Clippy 检查。
+
+I²C 扫描采用请求/结果接口：App 每次最多给出一个地址，composition root 执行探测后
+回传 ACK、NACK 或 BusError，再推进进度。只扫描 0x08～0x77，固定七位地址集合容纳
+所有合法结果，不会因常见的短列表容量而漏掉设备。离开页面停止产生新请求，重扫会
+清空结果；旧请求回包不能混入新扫描。
+
+SPI 屏幕版本独占初始化 PB8/PB9 的 I²C1，I²C 屏幕版本通过 `&mut Oled` 串行借用同一
+总线。地址探测与显示 DMA 不重叠，每轮 UI 最多探测一个地址；START、地址和 STOP
+全程有截止时间，不发送任意数据来代替寻址。普通 NACK 不计为总线故障，线路卡低或
+协议失败则终止该次扫描并恢复外设，用户可以重试。恢复不会操作别的 DMA 通道或 GPIO。
+
+SWD 可读取 `CURRENT_VIEW`、`I2C_PROBES`、`I2C_ACKS`、`I2C_SCAN_ERRORS`，以及 ADC 的
+完成帧数、错误计数和最后帧最小/最大/平均值；它们用于确认数据流和导航，不能代替
+标准信号源、逻辑分析仪和真实屏幕观察。
 
 Embassy 线程执行器采用协作式调度；`.await` 的 Future 如果立即返回 Ready，就不会
 切换任务。UI 主循环因此在每轮末尾显式 `yield_now().await`，即使静态帧跳过 DMA、

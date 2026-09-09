@@ -2,6 +2,7 @@
 
 mod artifacts;
 mod hardware;
+mod instruments;
 mod tooling;
 mod workflow;
 
@@ -35,6 +36,8 @@ enum Task {
     Ci,
     /// Test GPIO-to-UI responsiveness using one explicitly selected ST-Link.
     Buttons(hardware::ButtonArgs),
+    /// Test ADC lifecycle and bounded I2C scanning on one selected ST-Link.
+    Instruments(instruments::InstrumentArgs),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -157,5 +160,6 @@ fn execute(cli: Cli) -> Result<()> {
             workflow::artifact_tests(&root)
         }
         Task::Buttons(options) => hardware::run(&root, &options),
+        Task::Instruments(options) => instruments::run(&root, &options),
     }
 }

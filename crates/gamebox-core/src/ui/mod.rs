@@ -8,6 +8,7 @@ use crate::{
     button::{Gesture, Key},
     calendar::DateTime,
     games::GamePhase,
+    instruments::{ADC_MAX, ADC_SAMPLE_RATE_HZ, I2C_ADDRESS_COUNT, I2C_PAGE_SIZE},
     menu::{Action, Icon, View, menu_for},
     settings::{Brightness, HomeHeaderMode, MotionLevel},
 };
@@ -99,6 +100,8 @@ impl UiRenderer {
             View::Tetris => Self::render_tetris(canvas, app, x),
             View::Pong => Self::render_pong(canvas, app, x),
             View::Piano => Self::render_piano(canvas, app, x),
+            View::AdcScope => Self::render_adc_scope(canvas, app, x),
+            View::I2cScan => Self::render_i2c_scan(canvas, app, x),
         }
     }
 
@@ -393,6 +396,115 @@ impl UiRenderer {
         canvas.text(x + 89, 43, "F:", false);
         Self::number_at(canvas, x + 104, 43, stats.storage_errors);
         Self::footer(canvas, x, "NO HEAP  RUST EMBASSY");
+    }
+
+    fn render_adc_scope(canvas: &mut Canvas<'_>, app: &App, x: i16) {
+        let scope = app.adc_scope();
+        Self::header(canvas, x, "ADC PA0");
+        canvas.text(x + 84, 2, if scope.held() { "HOLD" } else { "LIVE" }, true);
+        let sample_rate = scope
+            .frame()
+            .map_or(ADC_SAMPLE_RATE_HZ, |frame| frame.sample_rate_hz);
+        Self::number_at(canvas, x + 2, 12, sample_rate.min(999_999));
+        canvas.text(x + 38, 12, "Hz RAW:", false);
+        if let Some(frame) = scope.frame() {
+            Self::number_at(canvas, x + 82, 12, u32::from(frame.samples[127]));
+        }
+        for grid_x in [0, 32, 64, 96, 127] {
+            for grid_y in (23..=43).step_by(4) {
+                canvas.pixel(x + grid_x, grid_y, SET);
+            }
+        }
+        for grid_y in [23, 33, 43] {
+            for grid_x in (0..128).step_by(4) {
+                canvas.pixel(x + grid_x, grid_y, SET);
+            }
+        }
+        if let Some(frame) = scope.frame() {
+            for (index, pair) in frame.samples.windows(2).enumerate() {
+                canvas.line(
+                    x + index as i16,
+                    waveform_y(pair[0]),
+                    x + index as i16 + 1,
+                    waveform_y(pair[1]),
+                    SET,
+                );
+            }
+        } else {
+            canvas.text(x + 38, 30, "WAIT DMA", false);
+        }
+        if scope.failed() {
+            canvas.text(x + 14, 46, "ADC ERROR: RETRY", false);
+        } else {
+            let (minimum, maximum) = scope.range();
+            canvas.text(x + 2, 46, "L:", false);
+            Self::number_at(canvas, x + 14, 46, u32::from(minimum));
+            canvas.text(x + 66, 46, "H:", false);
+            Self::number_at(canvas, x + 78, 46, u32::from(maximum));
+        }
+        Self::footer(
+            canvas,
+            x,
+            if scope.held() {
+                "ENTER LIVE  BACK"
+            } else {
+                "ENTER HOLD  BACK"
+            },
+        );
+    }
+
+    fn render_i2c_scan(canvas: &mut Canvas<'_>, app: &App, x: i16) {
+        let scan = app.i2c_scan();
+        Self::header(canvas, x, "I2C PB8/9 7BIT");
+        canvas.text(
+            x + 2,
+            12,
+            if scan.failed() {
+                "ERR"
+            } else if scan.running() {
+                "RUN"
+            } else {
+                "END"
+            },
+            false,
+        );
+        Self::number_at(canvas, x + 26, 12, u32::from(scan.completed()));
+        canvas.text(x + 44, 12, "/", false);
+        Self::number_at(canvas, x + 50, 12, u32::from(I2C_ADDRESS_COUNT));
+        canvas.text(x + 74, 12, "N:", false);
+        Self::number_at(canvas, x + 86, 12, u32::from(scan.count()));
+        if scan.count() == 0 {
+            canvas.text(
+                x + 5,
+                27,
+                if scan.failed() {
+                    "BUS ERROR"
+                } else if scan.running() {
+                    "SCANNING..."
+                } else {
+                    "NO DEVICES"
+                },
+                false,
+            );
+        } else {
+            for (index, address) in scan
+                .addresses()
+                .skip(usize::from(scan.offset()))
+                .take(usize::from(I2C_PAGE_SIZE))
+                .enumerate()
+            {
+                canvas.text_bytes(
+                    x + 2 + (index % 4) as i16 * 31,
+                    23 + (index / 4) as i16 * 10,
+                    &hex_address(address),
+                    false,
+                );
+            }
+            if scan.count() > I2C_PAGE_SIZE {
+                canvas.pixel(x + 127, if scan.offset() == 0 { 48 } else { 23 }, SET);
+            }
+        }
+        Self::footer(canvas, x, "ENTER SCAN  UP/DN");
     }
 
     fn render_about(canvas: &mut Canvas<'_>, x: i16) {
@@ -700,6 +812,20 @@ impl UiRenderer {
     }
 }
 
+fn waveform_y(sample: u16) -> i16 {
+    43 - (u32::from(sample.min(ADC_MAX)) * 20 / u32::from(ADC_MAX)) as i16
+}
+
+fn hex_address(address: u8) -> [u8; 4] {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    [
+        b'0',
+        b'x',
+        DIGITS[usize::from(address >> 4)],
+        DIGITS[usize::from(address & 15)],
+    ]
+}
+
 fn list_targets(app: &App, view: View) -> (i16, i16, i16) {
     let menu = menu_for(view).expect("list view has a menu");
     let selected = app.menu().selection(view) as usize;
@@ -857,5 +983,75 @@ mod tests {
     fn compact_formatters_are_stable() {
         assert_eq!(&time_text(3_661), b"01:01:01");
         assert_eq!(NumberText::new(42).as_bytes(), b"42");
+    }
+
+    #[test]
+    fn waveform_scale_is_monotonic_clamped_and_stays_inside_plot() {
+        assert_eq!(waveform_y(0), 43);
+        assert_eq!(waveform_y(ADC_MAX), 23);
+        assert_eq!(waveform_y(u16::MAX), 23);
+        let mut previous = waveform_y(0);
+        for value in 0..=u16::MAX {
+            let y = waveform_y(value);
+            assert!((23..=43).contains(&y));
+            assert!(y <= previous);
+            previous = y;
+        }
+        assert_eq!(&hex_address(0x08), b"0x08");
+        assert_eq!(&hex_address(0x3c), b"0x3C");
+        assert_eq!(&hex_address(0x77), b"0x77");
+    }
+
+    fn instrument_app(target: View) -> App {
+        let mut persistent = PersistentData::default();
+        persistent.settings.motion = MotionLevel::Off;
+        let mut app = App::new(0, persistent, 1);
+        app.tick(App::BOOT_DURATION_MS, 0);
+        let mut press = |key| {
+            app.handle_event(crate::KeyEvent::new(key, Gesture::Pressed, 800));
+        };
+        press(Key::Right);
+        press(Key::Enter);
+        for _ in 0..if target == View::AdcScope { 4 } else { 5 } {
+            press(Key::Down);
+        }
+        press(Key::Enter);
+        app.tick(1_000, 0);
+        assert_eq!(app.view(), target);
+        app
+    }
+
+    #[test]
+    fn waveform_renders_every_sample_and_full_i2c_results_can_scroll() {
+        use crate::instruments::{ADC_SAMPLE_COUNT, AdcFrame, I2cProbeResult};
+        let mut app = instrument_app(View::AdcScope);
+        let mut samples = [0; ADC_SAMPLE_COUNT];
+        for (index, sample) in samples.iter_mut().enumerate() {
+            *sample = if index % 2 == 0 { 0 } else { ADC_MAX };
+        }
+        assert!(app.set_adc_frame(AdcFrame {
+            samples,
+            sample_rate_hz: ADC_SAMPLE_RATE_HZ
+        }));
+        let mut frame = [0; FRAME_BYTES];
+        UiRenderer.draw(&mut frame, &app, 1_000);
+        for (index, sample) in samples.iter().enumerate() {
+            let y = waveform_y(*sample) as usize;
+            assert_ne!(frame[y / 8 * 128 + index] & (1 << (y % 8)), 0);
+        }
+
+        let mut app = instrument_app(View::I2cScan);
+        while let Some(address) = app.take_i2c_probe_request() {
+            app.record_i2c_probe(address, I2cProbeResult::Ack);
+        }
+        UiRenderer.draw(&mut frame, &app, 1_000);
+        let first_page = frame;
+        for _ in 0..30 {
+            app.handle_event(crate::KeyEvent::new(Key::Down, Gesture::Repeat, 1_100));
+        }
+        UiRenderer.draw(&mut frame, &app, 1_200);
+        assert_eq!(app.i2c_scan().offset(), 100);
+        assert_ne!(first_page, frame);
+        assert!(frame.iter().any(|byte| *byte != 0));
     }
 }

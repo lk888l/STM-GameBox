@@ -721,6 +721,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "f103-adc-dma"
+version = "0.1.0"
+dependencies = [
+ "embassy-stm32",
+ "embassy-time",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -782,6 +790,7 @@ dependencies = [
  "embassy-stm32",
  "embassy-sync",
  "embassy-time",
+ "f103-adc-dma",
  "gamebox-core",
  "oled-driver",
  "panic-probe",
