@@ -252,7 +252,7 @@ mod tests {
             "{a directory/firmware.elf}"
         );
         assert!(tcl_path(Path::new("bad}path.elf")).is_err());
-        assert!(serial("01380173524300183638414B").is_ok());
+        assert!(serial("TestProbe01").is_ok());
         assert!(serial("probe; shutdown").is_err());
     }
 

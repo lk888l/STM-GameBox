@@ -1,7 +1,6 @@
 # ADC / I²C 应用验证记录
 
-日期：2026-09-09。设备 STM32F103C8T6，指定 ST-Link 序列号
-`01380173524300183638414B`。在现有 `d9fe2cd` 工作区基础上加入两个 Tools 应用；
+2026-09-09 使用 ST-Link 在 STM32F103C8T6 上验证了基于 `d9fe2cd` 新增的两个 Tools 应用。
 本记录对应下列 ELF SHA-256，不能用于声称其他构建已通过实机验证。
 
 | 固件 | ELF SHA-256 | Flash / 静态 SRAM |
@@ -52,13 +51,13 @@ ST-Link 报告约 1.04 V 的已知电压误报；芯片识别、Flash 写后校�
 
 ## 复现和证据
 
-按 [实机验收清单](hardware-validation.md) 使用：
+按 [实机验收清单](hardware-validation.md#烧录前) 确认当前探针，将 `<SERIAL>` 替换为其序列号。
 
 ~~~sh
 cargo xtask ci
-cargo xtask instruments --probe 01380173524300183638414B
-cargo xtask instruments --probe 01380173524300183638414B --elf artifacts/firmware/gamebox-f103-i2c.elf --output-dir target/instrument-regression-i2c
-cargo xtask buttons --probe 01380173524300183638414B
+cargo xtask instruments --probe "<SERIAL>"
+cargo xtask instruments --probe "<SERIAL>" --elf artifacts/firmware/gamebox-f103-i2c.elf --output-dir target/instrument-regression-i2c
+cargo xtask buttons --probe "<SERIAL>"
 ~~~
 
 硬件命令要求已烧录与 `--elf` 相同的固件。生成日志与 JSON 位于

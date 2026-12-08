@@ -241,7 +241,7 @@ mod tests {
                 "xtask",
                 "instruments",
                 "--probe",
-                "01380173524300183638414B",
+                "TestProbe01",
                 "--dry-run"
             ])
             .is_ok()

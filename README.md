@@ -267,16 +267,17 @@ SPI 版；具体证据和未测项目见 [测量应用验证记录](docs/instrum
 ## 烧录与日志
 
 以下命令以 SPI 发布文件为例；使用 I²C 模块时将文件名改为 `gamebox-f103-i2c`。
-命令锁定已确认的 GameBox ST-Link，避免后续插入第二只探针时误烧其他设备：
+运行 `probe-rs list`，找到连接 GameBox 的 ST-Link。将下文的 `<PROBE>` 替换为
+该条目完整的 `VID:PID:序列号`，将 `<SERIAL>` 替换为最后一段序列号。
 
 ~~~powershell
-probe-rs download --probe 0483:374b:01380173524300183638414B --chip STM32F103C8Tx --protocol swd --speed 100 --verify --restore-unwritten --disable-progressbars artifacts/firmware/gamebox-f103-spi.elf
+probe-rs download --probe "<PROBE>" --chip STM32F103C8Tx --protocol swd --speed 100 --verify --restore-unwritten --disable-progressbars artifacts/firmware/gamebox-f103-spi.elf
 ~~~
 
 也可以烧录上面生成的裸二进制；此时必须显式指定格式和基地址：
 
 ~~~powershell
-probe-rs download --probe 0483:374b:01380173524300183638414B --chip STM32F103C8Tx --protocol swd --speed 100 --verify --restore-unwritten --disable-progressbars --binary-format bin --base-address 0x08000000 artifacts/firmware/gamebox-f103-spi.bin
+probe-rs download --probe "<PROBE>" --chip STM32F103C8Tx --protocol swd --speed 100 --verify --restore-unwritten --disable-progressbars --binary-format bin --base-address 0x08000000 artifacts/firmware/gamebox-f103-spi.bin
 ~~~
 
 本板的 NRST 连接不适合 probe-rs 的 connect-under-reset 下载；普通 SWD 附着已完成写后
@@ -284,8 +285,7 @@ probe-rs download --probe 0483:374b:01380173524300183638414B --chip STM32F103C8T
 因 `Target voltage (VAPP)` 警告而退出；该警告只是一条 `WARN`，工具会继续连接、写入和
 verify。只有在芯片识别、写入和 verify 均成功且实际供电已确认时才可忽略它。
 
-当前指定 GameBox ST-Link 序列号为 `01380173524300183638414B`。不要删除以上命令的
-`--probe` 参数而自动选择另一只探针；切换目标设备前须重新确认序列号。
+更换探针时，重新运行 `probe-rs list` 并核对目标板对应的条目。
 多探针环境不要直接使用未指定探针的默认 `cargo run`，请使用以上显式选择命令。
 正常独立启动时 BOOT0 必须置 0；写入及校验成功不代表 MCU 已从用户 Flash 启动。
 
@@ -296,7 +296,7 @@ verify。只有在芯片识别、写入和 verify 均成功且实际供电已确
 烧录/运行并查看 RTT（此命令不是只读附着）：
 
 ~~~powershell
-probe-rs run --probe 0483:374b:01380173524300183638414B --chip STM32F103C8Tx --protocol swd --speed 100 --preverify --verify --restore-unwritten artifacts/firmware/gamebox-f103-spi.elf
+probe-rs run --probe "<PROBE>" --chip STM32F103C8Tx --protocol swd --speed 100 --preverify --verify --restore-unwritten artifacts/firmware/gamebox-f103-spi.elf
 ~~~
 
 RTT 启动日志会打印选中的 OLED 接口及总线频率，可用于核对实际烧录版本。
@@ -313,8 +313,8 @@ GAMEBOX FW2 UART-TX-DMA READY
 BTN <ms> <key> <event> <held_ms>
 ~~~
 
-按键自动回归入口为 `cargo xtask buttons --probe 01380173524300183638414B`，仅此命令
-及新增的 `cargo xtask instruments --probe 01380173524300183638414B` 需要另外安装 OpenOCD。
+按键自动回归入口为 `cargo xtask buttons --probe "<SERIAL>"`，仅此命令
+及 `cargo xtask instruments --probe "<SERIAL>"` 需要另外安装 OpenOCD。
 后者验证 ADC 出帧、冻结/恢复、退出停采，以及 I²C 扫描/重扫和菜单导航；两者均先核对
 板内固件与 ELF，并在结束时复位。测试方式、适用条件及人工项目见
 [实机验收清单](docs/hardware-validation.md)。

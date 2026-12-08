@@ -8,7 +8,8 @@
 - [ ] 根据模块选择 `cargo build-spi` 或 `cargo build-i2c`，使用文件名带对应接口的发布文件，
   核对同名 JSON 中的 SHA-256；不可混用旧的无接口名称产物。
 - [ ] MCU 确认为 STM32F103C8T6，HSE 8 MHz，LSE 32.768 kHz。
-- [ ] BOOT0 为低，正常复位后执行用户 Flash；多探针时按序列号锁定 GameBox 的 ST-Link。
+- [ ] BOOT0 为低，正常复位后执行用户 Flash。运行 `probe-rs list` 核对连接 GameBox 的
+  ST-Link，将下文的 `<SERIAL>` 替换为该条目中 `VID:PID:序列号` 的最后一段。
 - [ ] SPI 版：PA5=SCLK、PA7=SDIN、PA6=D/C#、PA4=CS#、PA8=RES#；不接 MISO。
 - [ ] I²C 版：PB8=SCL、PB9=SDA，地址 `0x3c`，外部上拉可靠；PA4～PA8 不接显示信号。
 - [ ] OLED 逻辑电源与接口电平符合所用模块规格；不要把 SPI 模块的 SCL/SDA 标注误认为 I²C。
@@ -31,7 +32,7 @@
 可先执行真实 GPIO→去抖→UI 链路的自动回归：
 
 ~~~sh
-cargo xtask buttons --probe 01380173524300183638414B
+cargo xtask buttons --probe "<SERIAL>"
 ~~~
 
 此可选命令需要 PATH 中的 OpenOCD。默认 ELF 为 `artifacts/firmware/gamebox-f103-spi.elf`，
@@ -115,8 +116,8 @@ I²C 专用项：
 可重复的软件/硬件链路回归（先烧录指定 ELF，测试时松开所有按键）：
 
 ~~~sh
-cargo xtask instruments --probe 01380173524300183638414B
-cargo xtask instruments --probe 01380173524300183638414B --elf artifacts/firmware/gamebox-f103-i2c.elf --output-dir target/instrument-regression-i2c
+cargo xtask instruments --probe "<SERIAL>"
+cargo xtask instruments --probe "<SERIAL>" --elf artifacts/firmware/gamebox-f103-i2c.elf --output-dir target/instrument-regression-i2c
 ~~~
 
 此命令核对 ELF 与板内固件，自动验证导航、DMA 出帧、冻结/继续、退出停采、扫描及重扫，
